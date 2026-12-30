@@ -164,6 +164,12 @@ def render_review_panel(review_state: TripleReviewState) -> Tuple[str, Optional[
     st.markdown("---")
 
     # ---- 筛选与搜索 ----
+    # 重置筛选：在下一次渲染实例化控件之前清除其 session_state，
+    # 使 st.pills / st.text_input 恢复默认值（控件实例化后不可直接改 key）
+    if st.session_state.pop('_review_do_reset', False):
+        st.session_state.pop('review_status_filter', None)
+        st.session_state.pop('review_search', None)
+
     col_f1, col_f2 = st.columns([1, 2])
     with col_f1:
         status_filter = st.pills(
@@ -189,8 +195,7 @@ def render_review_panel(review_state: TripleReviewState) -> Tuple[str, Optional[
         else:
             st.warning("没有符合筛选条件的三元组")
             if st.button("重置筛选", key="review_reset_filter"):
-                st.session_state['review_status_filter'] = '全部'
-                st.session_state['review_search'] = ''
+                st.session_state['_review_do_reset'] = True
                 st.rerun()
         st.markdown("---")
         return render_quick_actions(review_state)
