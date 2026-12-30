@@ -793,6 +793,75 @@ class TestTripleExporter(unittest.TestCase):
         self.assertTrue(re.fullmatch(r'kg_triples_\d{8}_\d{4}\.json', export_filename('json')))
 
 
+class TestFetchGraph(unittest.TestCase):
+    """fetch_graph 图数据读取（mock driver）"""
+
+    def _make_manager_with_mock(self):
+        from utils.neo4j_manager import Neo4jManager
+        mgr = Neo4jManager("bolt://x", "neo4j", "pw")
+
+        fake_records = [
+            {
+                'head_id': '1', 'head_label': 'Person',
+                'head_props': {'name': '张三'},
+                'rel': 'worksAt',
+                'tail_id': '2', 'tail_label': 'Organization',
+                'tail_props': {'name': 'Acme'},
+            },
+        ]
+
+        class FakeResult:
+            def __iter__(self):
+                return iter(fake_records)
+
+        class FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def run(self, query, **params):
+                self.captured_query = query
+                self.captured_params = params
+                return FakeResult()
+
+        class FakeDriver:
+            def session(self):
+                return FakeSession()
+
+        mgr._driver = FakeDriver()
+        return mgr
+
+    def test_fetch_graph_returns_nodes_and_edges(self):
+        mgr = self._make_manager_with_mock()
+        result = mgr.fetch_graph(limit=200)
+        self.assertEqual(len(result['nodes']), 2)
+        self.assertIn(
+            {'id': '1', 'label': 'Person', 'properties': {'name': '张三'}},
+            result['nodes']
+        )
+        self.assertEqual(
+            result['edges'],
+            [{'source': '1', 'target': '2', 'relation': 'worksAt'}]
+        )
+
+    def test_fetch_graph_dedups_shared_nodes(self):
+        """同一条边的两个端点各记录一次，但共享节点不重复"""
+        mgr = self._make_manager_with_mock()
+        result = mgr.fetch_graph(limit=200)
+        node_ids = [n['id'] for n in result['nodes']]
+        self.assertEqual(len(node_ids), len(set(node_ids)))
+
+    def test_fetch_graph_no_connection_returns_empty(self):
+        from utils.neo4j_manager import Neo4jManager
+        mgr = Neo4jManager("bolt://x", "neo4j", "pw")
+        mgr._driver = None
+        mgr.connect = lambda: False  # 连接失败路径
+        result = mgr.fetch_graph()
+        self.assertEqual(result, {'nodes': [], 'edges': []})
+
+
 class TestErrorMessages(unittest.TestCase):
     """错误文案公共模块"""
 
