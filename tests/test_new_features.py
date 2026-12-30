@@ -862,6 +862,56 @@ class TestFetchGraph(unittest.TestCase):
         self.assertEqual(result, {'nodes': [], 'edges': []})
 
 
+class TestReviewFilter(unittest.TestCase):
+    """审核面板筛选逻辑"""
+
+    def _make_state(self):
+        from components.review_panel import init_review_state
+        triples = [
+            {'head': '张三', 'head_type': 'Person', 'relation': 'worksAt',
+             'tail': 'Acme', 'tail_type': 'Organization'},
+            {'head': '李四', 'head_type': 'Person', 'relation': 'livesIn',
+             'tail': '北京', 'tail_type': 'Location'},
+            {'head': '王五', 'head_type': 'Person', 'relation': 'worksAt',
+             'tail': 'Globex', 'tail_type': 'Organization'},
+        ]
+        state = init_review_state(triples)
+        state.review_status[1] = 'confirmed'
+        state.review_status[2] = 'deleted'
+        return state
+
+    def test_filter_all(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', ''), [0, 1, 2])
+
+    def test_filter_pending_only(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('待审核', ''), [0])
+
+    def test_filter_deleted_only(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('已删除', ''), [2])
+
+    def test_filter_edited_only(self):
+        state = self._make_state()
+        state.review_status[0] = 'edited'
+        self.assertEqual(state.get_filtered_indices('已编辑', ''), [0])
+
+    def test_keyword_matches_head_tail_relation(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', '李四'), [1])
+        self.assertEqual(state.get_filtered_indices('全部', '北京'), [1])
+        self.assertEqual(state.get_filtered_indices('全部', 'worksAt'), [0, 2])
+
+    def test_keyword_case_insensitive(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', 'worksat'), [0, 2])
+
+    def test_combined_filter_no_result(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('待审核', '李四'), [])
+
+
 class TestErrorMessages(unittest.TestCase):
     """错误文案公共模块"""
 
