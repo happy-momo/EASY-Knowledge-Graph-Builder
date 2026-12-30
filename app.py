@@ -9,6 +9,7 @@ import yaml
 import json
 import time
 import logging
+import pandas as pd
 from typing import Dict, List, Tuple, Optional
 from pathlib import Path
 
@@ -547,6 +548,22 @@ def start_extraction_process(resume: bool = False):
                     parts.append(f"{write_failures} 个分块写入数据库失败")
                 st.warning("部分分块处理失败：" + "，".join(parts) + "，已跳过；其余分块已成功处理。")
 
+                failed_rows = progress_tracker.get_failed_chunks()
+                if failed_rows:
+                    st.markdown("**失败分块明细：**")
+                    st.dataframe(
+                        pd.DataFrame([{
+                            "文件": r['file_name'],
+                            "分块": r['chunk_index'] + 1,
+                            "错误原因": (r['error'][:100] + '…') if len(r['error']) > 100 else r['error'],
+                        } for r in failed_rows]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                if chunk_errors and p.completed_chunks == 0:
+                    st.info("所有分块均抽取失败。建议：检查 API Key 是否有效、模型名称是否正确、"
+                            "或换用更稳定的模型后点击「重新开始」。")
+
             # 根据审核模式决定下一步
             if config.get('review_mode') == 'manual':
                 st.session_state.current_step = 5
@@ -605,6 +622,7 @@ def render_review_step():
         if edited:
             apply_review_action(review_state, 'edit', idx, edited)
             save_review_state(review_state)
+            st.toast(f"已更新 三元组 #{idx + 1}")
         st.rerun()
 
     # 编辑取消
@@ -616,12 +634,16 @@ def render_review_step():
     elif action in ('confirm', 'delete') and idx is not None:
         apply_review_action(review_state, action, idx)
         save_review_state(review_state)
+        verb = "已确认" if action == 'confirm' else "已删除"
+        st.toast(f"{verb} 三元组 #{idx + 1}")
         st.rerun()
 
     # 批量操作（立即刷新统计）
     elif action in ('confirm_all', 'skip_review'):
+        n = review_state.pending_count
         apply_review_action(review_state, action, None)
         save_review_state(review_state)
+        st.toast(f"已确认 {n} 条三元组")
         st.rerun()
 
     # 完成审核 -> 入库
