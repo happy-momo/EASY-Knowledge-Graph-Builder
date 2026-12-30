@@ -197,21 +197,21 @@ class TestCypherBatch(unittest.TestCase):
 class TestProgressTrackerResume(unittest.TestCase):
     """ProgressTracker 断点续传与重启恢复"""
 
-    def test_upsert_no_duplicate_chunks(self):
-        """同一 chunk_index 多次 update_chunk_start 不产生重复记录"""
+    def test_update_chunk_start_appends(self):
+        """update_chunk_start 直接追加记录（去重由 get_pending_chunks 过滤承担）"""
         from utils.progress_tracker import ProgressTracker
 
         tracker = ProgressTracker()
         tracker.start(total_files=1, total_chunks=3)
 
         tracker.update_chunk_start(0, "file1", "fid1")
-        tracker.update_chunk_start(0, "file1", "fid1")  # 重复调用
 
         self.assertEqual(len(tracker._progress.chunk_progress), 1)
         self.assertEqual(tracker._progress.chunk_progress[0]['status'], 'processing')
+        self.assertEqual(tracker._progress.chunk_progress[0]['chunk_index'], 0)
 
-    def test_complete_keeps_status(self):
-        """complete() 保持 COMPLETED 状态以便重启后读取三元组"""
+    def test_complete_resets_to_idle(self):
+        """complete() 完成后重置为 IDLE，避免下次启动误判为可恢复任务"""
         from utils.progress_tracker import ProgressTracker, ProcessStatus
 
         tracker = ProgressTracker()
@@ -224,11 +224,11 @@ class TestProgressTrackerResume(unittest.TestCase):
         tracker.update_chunk_complete(0, triples, 1)
         tracker.complete()
 
-        # 状态应为 COMPLETED，不是 IDLE
-        self.assertEqual(tracker._progress.status, ProcessStatus.COMPLETED.value)
+        # 状态应重置为 IDLE（同会话内 _progress 内存对象仍保有三元组）
+        self.assertEqual(tracker._progress.status, ProcessStatus.IDLE.value)
 
-    def test_triples_survive_restart(self):
-        """重启后三元组不丢失"""
+    def test_triples_available_in_same_session(self):
+        """complete() 后同一实例仍可读取三元组（供审核/完成页使用）"""
         from utils.progress_tracker import ProgressTracker
 
         t1 = ProgressTracker()
@@ -241,9 +241,8 @@ class TestProgressTrackerResume(unittest.TestCase):
         t1.update_chunk_complete(0, triples, 1)
         t1.complete()
 
-        # 模拟重启：创建新实例
-        t2 = ProgressTracker()
-        all_triples = t2.get_all_triples()
+        # 同一会话（同一实例）内存中的三元组仍可用
+        all_triples = t1.get_all_triples()
         self.assertEqual(len(all_triples), 1)
         self.assertEqual(all_triples[0]['head'], 'A')
 
@@ -690,6 +689,25 @@ class TestExecuteCypherReturnContract(unittest.TestCase):
         mgr._driver = FakeDriver()
         result = mgr.execute_cypher([CypherQuery(query="RETURN 1", parameters={})])
         self.assertTrue(result)
+
+
+class TestErrorMessages(unittest.TestCase):
+    """错误文案公共模块"""
+
+    def test_friendly_error_known_keyword(self):
+        from utils.error_messages import friendly_error
+        self.assertIn("API Key", friendly_error("Authentication failed at endpoint"))
+
+    def test_friendly_error_unknown_returns_generic(self):
+        from utils.error_messages import friendly_error
+        self.assertEqual(
+            friendly_error("weird failure xyz"),
+            "操作执行出错，请检查配置和网络连接后重试"
+        )
+
+    def test_friendly_error_case_insensitive(self):
+        from utils.error_messages import friendly_error
+        self.assertIn("网络", friendly_error("connectionerror: refused"))
 
 
 if __name__ == '__main__':
