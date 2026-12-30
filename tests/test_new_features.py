@@ -691,6 +691,48 @@ class TestExecuteCypherReturnContract(unittest.TestCase):
         self.assertTrue(result)
 
 
+class TestFailedChunks(unittest.TestCase):
+    """失败分块明细查询"""
+
+    def test_get_failed_chunks_empty(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        self.assertEqual(progress_tracker.get_failed_chunks(), [])
+
+    def test_get_failed_chunks_returns_errors(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=3)
+        progress_tracker.update_chunk_start(0, "a.txt", "f1")
+        progress_tracker.update_chunk_error(0, "Timeout")
+        progress_tracker.update_chunk_start(1, "a.txt", "f1")
+        progress_tracker.update_chunk_complete(1, [], 0)
+
+        failed = progress_tracker.get_failed_chunks()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]['chunk_index'], 0)
+        self.assertEqual(failed[0]['file_name'], "a.txt")
+        self.assertEqual(failed[0]['error'], "Timeout")
+
+    def test_get_failed_chunks_ignores_completed(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=1)
+        progress_tracker.update_chunk_start(0, "b.txt", "f2")
+        progress_tracker.update_chunk_complete(0, [], 0)
+        self.assertEqual(progress_tracker.get_failed_chunks(), [])
+
+    def test_get_failed_chunks_missing_error_message(self):
+        """error_message 缺失时返回兜底文案"""
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=1)
+        progress_tracker.update_chunk_start(0, "c.txt", "f3")
+        progress_tracker.update_chunk_error(0, None)
+        failed = progress_tracker.get_failed_chunks()
+        self.assertEqual(failed[0]['error'], "未知错误")
+
+
 class TestErrorMessages(unittest.TestCase):
     """错误文案公共模块"""
 

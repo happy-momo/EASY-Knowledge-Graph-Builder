@@ -314,6 +314,22 @@ class ProgressTracker:
                 all_triples.extend(cp['triples'])
         return all_triples
 
+    def get_failed_chunks(self) -> List[Dict]:
+        """获取抽取失败的分块明细
+
+        Returns:
+            [{'file_name': str, 'chunk_index': int, 'error': str}, ...]
+        """
+        return [
+            {
+                'file_name': cp.get('file_name', '未知文件'),
+                'chunk_index': cp['chunk_index'],
+                'error': cp.get('error_message') or '未知错误',
+            }
+            for cp in self._progress.chunk_progress
+            if cp['status'] == 'error'
+        ]
+
     def get_statistics(self) -> Dict:
         """获取统计信息"""
         completed_chunks = [
