@@ -733,6 +733,66 @@ class TestFailedChunks(unittest.TestCase):
         self.assertEqual(failed[0]['error'], "未知错误")
 
 
+class TestTripleExporter(unittest.TestCase):
+    """三元组导出工具"""
+
+    SAMPLE = [
+        {
+            'head': '张三', 'head_type': 'Person',
+            'head_properties': {'age': '30'},
+            'relation': 'worksAt',
+            'tail': 'Acme', 'tail_type': 'Organization',
+            'tail_properties': {},
+        },
+        {
+            'head': '李四', 'head_type': 'Person',
+            'head_properties': {},
+            'relation': 'livesIn',
+            'tail': '北京', 'tail_type': 'Location',
+            'tail_properties': {'country': '中国'},
+        },
+    ]
+
+    def test_export_csv_has_bom_and_header(self):
+        from utils.triple_exporter import export_csv
+        data = export_csv(self.SAMPLE)
+        self.assertTrue(data.startswith(b'\xef\xbb\xbf'))  # UTF-8 BOM
+        text = data.decode('utf-8-sig')
+        first_line = text.splitlines()[0]
+        self.assertEqual(
+            first_line,
+            'head,head_type,head_properties,relation,tail,tail_type,tail_properties'
+        )
+        self.assertIn('张三', text)
+
+    def test_export_csv_properties_as_json(self):
+        from utils.triple_exporter import export_csv
+        import csv as _csv
+        import io as _io
+        text = export_csv(self.SAMPLE).decode('utf-8-sig')
+        rows = list(_csv.DictReader(_io.StringIO(text)))
+        self.assertEqual(rows[0]['head_properties'], '{"age": "30"}')
+        self.assertEqual(rows[1]['head_properties'], '')
+
+    def test_export_json_roundtrip(self):
+        from utils.triple_exporter import export_json
+        parsed = json.loads(export_json(self.SAMPLE).decode('utf-8'))
+        self.assertEqual(parsed, self.SAMPLE)
+
+    def test_export_empty(self):
+        from utils.triple_exporter import export_csv, export_json
+        csv_data = export_csv([])
+        self.assertNotEqual(b'', csv_data)  # 仍有表头
+        self.assertIn(b'head', csv_data)
+        self.assertEqual(export_json([]), b'[]')
+
+    def test_export_filename_format(self):
+        from utils.triple_exporter import export_filename
+        import re
+        self.assertTrue(re.fullmatch(r'kg_triples_\d{8}_\d{4}\.csv', export_filename('csv')))
+        self.assertTrue(re.fullmatch(r'kg_triples_\d{8}_\d{4}\.json', export_filename('json')))
+
+
 class TestErrorMessages(unittest.TestCase):
     """错误文案公共模块"""
 
