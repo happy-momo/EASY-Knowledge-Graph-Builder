@@ -912,6 +912,46 @@ class TestReviewFilter(unittest.TestCase):
         self.assertEqual(state.get_filtered_indices('待审核', '李四'), [])
 
 
+class TestGraphPreview(unittest.TestCase):
+    """图谱预览纯逻辑"""
+
+    def test_build_pyvis_html_basic(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [
+                {'id': '1', 'label': 'Person', 'properties': {'name': '张三'}},
+                {'id': '2', 'label': 'Person', 'properties': {'name': '李四'}},
+            ],
+            'edges': [{'source': '1', 'target': '2', 'relation': 'knows'}],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        self.assertIsInstance(html, str)
+        self.assertIn('<html', html.lower())
+        self.assertIn('vis-network', html)
+
+    def test_build_pyvis_html_node_title_uses_name(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [{'id': '1', 'label': 'Person', 'properties': {'name': '张三'}}],
+            'edges': [],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        # pyvis 将非 ASCII 转义为 \uXXXX 形式
+        self.assertTrue('张三' in html or '\\u5f20\\u4e09' in html)
+
+    def test_build_pyvis_html_dedup_edges(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [{'id': '1', 'label': 'A', 'properties': {'name': 'x'}},
+                      {'id': '2', 'label': 'B', 'properties': {'name': 'y'}}],
+            'edges': [{'source': '1', 'target': '2', 'relation': 'knows'},
+                      {'source': '1', 'target': '2', 'relation': 'knows'}],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        # 重复边只渲染一条（label 恰好出现 1 次）
+        self.assertEqual(html.count('"label": "knows"'), 1)
+
+
 class TestErrorMessages(unittest.TestCase):
     """错误文案公共模块"""
 
