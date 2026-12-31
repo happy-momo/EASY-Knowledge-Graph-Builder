@@ -56,6 +56,8 @@ from .review_panel import (
     TripleReviewState
 )
 
+from .graph_preview import render_graph_preview
+
 from .process_display import (
     render_processing_page,
     render_progress_indicator,
@@ -118,6 +120,7 @@ __all__ = [
 
     # 处理显示
     "render_processing_page",
+    "render_graph_preview",
     "render_progress_indicator",
     "render_current_processing",
     "render_recent_triples",

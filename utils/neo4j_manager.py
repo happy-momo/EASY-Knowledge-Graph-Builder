@@ -165,3 +165,49 @@ class Neo4jManager:
         except Exception as e:
             logger.error(f"获取统计信息失败: {e}")
             return {}
+
+    def fetch_graph(self, limit: int = 200) -> Dict:
+        """
+        读取图数据用于前端可视化预览
+
+        Args:
+            limit: 最多读取的关系数（节点随边一并返回）
+
+        Returns:
+            {'nodes': [{'id', 'label', 'properties'}],
+             'edges': [{'source', 'target', 'relation'}]}
+            失败或空库返回 {'nodes': [], 'edges': []}
+        """
+        if not self._driver:
+            if not self.connect():
+                return {'nodes': [], 'edges': []}
+        try:
+            nodes: Dict[str, Dict] = {}
+            edges: List[Dict] = []
+            with self._driver.session() as session:
+                result = session.run(
+                    "MATCH (n)-[r]->(m) "
+                    "RETURN elementId(n) AS head_id, labels(n)[0] AS head_label, "
+                    "properties(n) AS head_props, type(r) AS rel, "
+                    "elementId(m) AS tail_id, labels(m)[0] AS tail_label, "
+                    "properties(m) AS tail_props "
+                    "LIMIT $limit",
+                    limit=limit,
+                )
+                for record in result:
+                    for nid, label, props in (
+                        (record['head_id'], record['head_label'], record['head_props']),
+                        (record['tail_id'], record['tail_label'], record['tail_props']),
+                    ):
+                        if nid not in nodes:
+                            nodes[nid] = {'id': nid, 'label': label or 'Unknown',
+                                          'properties': dict(props or {})}
+                    edges.append({
+                        'source': record['head_id'],
+                        'target': record['tail_id'],
+                        'relation': record['rel'],
+                    })
+            return {'nodes': list(nodes.values()), 'edges': edges}
+        except Exception as e:
+            logger.error(f"读取图数据失败: {e}")
+            return {'nodes': [], 'edges': []}

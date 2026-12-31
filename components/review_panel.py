@@ -10,6 +10,45 @@ from html import escape as html_escape
 
 from components.icons import icon
 
+import time as _time
+
+
+def render_confirm_button(label: str, confirm_label: str, key: str,
+                          confirm_window: float = 3.0, **kwargs) -> bool:
+    """危险操作二次确认按钮（确认态 3 秒无操作自动复位）
+
+    第一次点击进入确认态（显示 confirm_label），
+    确认态内再点击才返回 True。
+
+    Args:
+        label: 常态按钮文案
+        confirm_label: 确认态按钮文案（如"确认清空所有文件？"）
+        key: session_state 键前缀
+        confirm_window: 确认态有效期（秒）
+        **kwargs: 透传给 st.button（如 use_container_width、help、disabled）
+
+    Returns:
+        True 表示用户已二次确认，调用方执行危险操作
+    """
+    confirm_key = f"{key}_confirming_at"
+    confirming_at = st.session_state.get(confirm_key, 0)
+    if confirming_at and (_time.time() - confirming_at > confirm_window):
+        st.session_state.pop(confirm_key, None)
+        confirming_at = 0
+
+    clicked = st.button(
+        confirm_label if confirming_at else label,
+        key=key,
+        type="primary" if confirming_at else "secondary",
+        **kwargs
+    )
+    if clicked:
+        if confirming_at:
+            st.session_state.pop(confirm_key, None)
+            return True
+        st.session_state[confirm_key] = _time.time()
+    return False
+
 
 @dataclass
 class TripleReviewState:
@@ -49,6 +88,33 @@ class TripleReviewState:
                 result.append(triple)
             elif status == 'edited':
                 result.append(self.edited_triples.get(i, triple))
+        return result
+
+    def get_filtered_indices(self, status_filter: str, keyword: str) -> List[int]:
+        """按状态和关键词筛选三元组，返回原始索引列表
+
+        Args:
+            status_filter: '全部' | '待审核' | '已确认' | '已编辑' | '已删除'
+            keyword: 匹配头实体名/尾实体名/关系类型的子串（不区分大小写）
+
+        Returns:
+            筛选后的原始索引列表（保持升序）
+        """
+        status_key = {'全部': None, '待审核': 'pending', '已确认': 'confirmed',
+                      '已编辑': 'edited', '已删除': 'deleted'}.get(status_filter)
+        kw = keyword.strip().lower()
+        result = []
+        for i in range(len(self.triples)):
+            status = self.review_status.get(i, 'pending')
+            if status_key is not None and status != status_key:
+                continue
+            if kw:
+                t = self.triples[i]
+                haystack = (str(t.get('head', '')) + ' ' + str(t.get('tail', '')) + ' '
+                            + str(t.get('relation', ''))).lower()
+                if kw not in haystack:
+                    continue
+            result.append(i)
         return result
 
 
@@ -97,11 +163,44 @@ def render_review_panel(review_state: TripleReviewState) -> Tuple[str, Optional[
 
     st.markdown("---")
 
-    # 分页控制
-    total_pages = max(1, (len(review_state.triples) - 1) // review_state.page_size + 1)
-    if review_state.current_page >= total_pages:
-        review_state.current_page = max(0, total_pages - 1)
+    # ---- 筛选与搜索 ----
+    # 重置筛选：在下一次渲染实例化控件之前清除其 session_state，
+    # 使 st.pills / st.text_input 恢复默认值（控件实例化后不可直接改 key）
+    if st.session_state.pop('_review_do_reset', False):
+        st.session_state.pop('review_status_filter', None)
+        st.session_state.pop('review_search', None)
 
+    col_f1, col_f2 = st.columns([1, 2])
+    with col_f1:
+        status_filter = st.pills(
+            "状态筛选", ["全部", "待审核", "已确认", "已编辑", "已删除"],
+            key="review_status_filter", default="全部",
+        )
+    with col_f2:
+        keyword = st.text_input(
+            "搜索", placeholder="搜索实体名或关系类型...",
+            key="review_search", label_visibility="collapsed"
+        )
+
+    filtered_indices = review_state.get_filtered_indices(status_filter, keyword)
+    total_pages = max(1, (len(filtered_indices) - 1) // review_state.page_size + 1)
+
+    # 筛选结果变化导致页码越界时回到第 1 页
+    if review_state.current_page >= total_pages:
+        review_state.current_page = 0
+
+    if not filtered_indices:
+        if len(review_state.triples) == 0:
+            st.info("没有需要审核的三元组")
+        else:
+            st.warning("没有符合筛选条件的三元组")
+            if st.button("重置筛选", key="review_reset_filter"):
+                st.session_state['_review_do_reset'] = True
+                st.rerun()
+        st.markdown("---")
+        return render_quick_actions(review_state)
+
+    # 分页控制
     col1, col2, col3 = st.columns([1, 2, 1])
     with col1:
         if st.button("上一页", disabled=review_state.current_page == 0):
@@ -110,7 +209,9 @@ def render_review_panel(review_state: TripleReviewState) -> Tuple[str, Optional[
 
     with col2:
         st.markdown(
-            f'<div style="text-align: center; color: var(--text-secondary);">第 {review_state.current_page + 1}/{total_pages} 页</div>',
+            f'<div style="text-align: center; color: var(--text-secondary);">'
+            f'第 {review_state.current_page + 1}/{total_pages} 页'
+            f'（共 {len(filtered_indices)} 条）</div>',
             unsafe_allow_html=True
         )
 
@@ -121,11 +222,11 @@ def render_review_panel(review_state: TripleReviewState) -> Tuple[str, Optional[
 
     st.markdown("---")
 
-    # 当前页的三元组
+    # 当前页的三元组（基于筛选后的索引）
     start_idx = review_state.current_page * review_state.page_size
-    end_idx = min(start_idx + review_state.page_size, len(review_state.triples))
+    end_idx = min(start_idx + review_state.page_size, len(filtered_indices))
 
-    for idx in range(start_idx, end_idx):
+    for idx in filtered_indices[start_idx:end_idx]:
         triple = review_state.triples[idx]
         edited_triple = review_state.edited_triples.get(idx)
         status = review_state.review_status.get(idx, 'pending')
@@ -351,19 +452,32 @@ def render_properties_editor(properties: Dict, prefix: str) -> Dict:
 
 
 def render_quick_actions(review_state: TripleReviewState) -> Tuple[str, Optional[int]]:
-    """渲染快捷操作"""
+    """渲染快捷操作（批量操作带二次确认）"""
 
     st.markdown("#### 快捷操作")
 
     col1, col2, col3 = st.columns(3)
 
     with col1:
-        if st.button("全部确认", key="confirm_all", use_container_width=True):
+        pending_n = review_state.pending_count
+        if render_confirm_button(
+            "全部确认",
+            f"确认全部 {pending_n} 条待审核？",
+            key="confirm_all",
+            use_container_width=True,
+            disabled=pending_n == 0,
+            help="将所有待审核三元组标记为已确认",
+        ):
             return ('confirm_all', None)
 
     with col2:
-        if st.button("跳过审核", key="skip_review", use_container_width=True,
-                     help="直接使用原始抽取结果，不进行修改"):
+        if render_confirm_button(
+            "跳过审核",
+            "跳过审核并采用全部原始结果？",
+            key="skip_review",
+            use_container_width=True,
+            help="直接使用原始抽取结果，不进行修改",
+        ):
             return ('skip_review', None)
 
     with col3:

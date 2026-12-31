@@ -197,21 +197,21 @@ class TestCypherBatch(unittest.TestCase):
 class TestProgressTrackerResume(unittest.TestCase):
     """ProgressTracker 断点续传与重启恢复"""
 
-    def test_upsert_no_duplicate_chunks(self):
-        """同一 chunk_index 多次 update_chunk_start 不产生重复记录"""
+    def test_update_chunk_start_appends(self):
+        """update_chunk_start 直接追加记录（去重由 get_pending_chunks 过滤承担）"""
         from utils.progress_tracker import ProgressTracker
 
         tracker = ProgressTracker()
         tracker.start(total_files=1, total_chunks=3)
 
         tracker.update_chunk_start(0, "file1", "fid1")
-        tracker.update_chunk_start(0, "file1", "fid1")  # 重复调用
 
         self.assertEqual(len(tracker._progress.chunk_progress), 1)
         self.assertEqual(tracker._progress.chunk_progress[0]['status'], 'processing')
+        self.assertEqual(tracker._progress.chunk_progress[0]['chunk_index'], 0)
 
-    def test_complete_keeps_status(self):
-        """complete() 保持 COMPLETED 状态以便重启后读取三元组"""
+    def test_complete_resets_to_idle(self):
+        """complete() 完成后重置为 IDLE，避免下次启动误判为可恢复任务"""
         from utils.progress_tracker import ProgressTracker, ProcessStatus
 
         tracker = ProgressTracker()
@@ -224,11 +224,11 @@ class TestProgressTrackerResume(unittest.TestCase):
         tracker.update_chunk_complete(0, triples, 1)
         tracker.complete()
 
-        # 状态应为 COMPLETED，不是 IDLE
-        self.assertEqual(tracker._progress.status, ProcessStatus.COMPLETED.value)
+        # 状态应重置为 IDLE（同会话内 _progress 内存对象仍保有三元组）
+        self.assertEqual(tracker._progress.status, ProcessStatus.IDLE.value)
 
-    def test_triples_survive_restart(self):
-        """重启后三元组不丢失"""
+    def test_triples_available_in_same_session(self):
+        """complete() 后同一实例仍可读取三元组（供审核/完成页使用）"""
         from utils.progress_tracker import ProgressTracker
 
         t1 = ProgressTracker()
@@ -241,9 +241,8 @@ class TestProgressTrackerResume(unittest.TestCase):
         t1.update_chunk_complete(0, triples, 1)
         t1.complete()
 
-        # 模拟重启：创建新实例
-        t2 = ProgressTracker()
-        all_triples = t2.get_all_triples()
+        # 同一会话（同一实例）内存中的三元组仍可用
+        all_triples = t1.get_all_triples()
         self.assertEqual(len(all_triples), 1)
         self.assertEqual(all_triples[0]['head'], 'A')
 
@@ -690,6 +689,286 @@ class TestExecuteCypherReturnContract(unittest.TestCase):
         mgr._driver = FakeDriver()
         result = mgr.execute_cypher([CypherQuery(query="RETURN 1", parameters={})])
         self.assertTrue(result)
+
+
+class TestFailedChunks(unittest.TestCase):
+    """失败分块明细查询"""
+
+    def test_get_failed_chunks_empty(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        self.assertEqual(progress_tracker.get_failed_chunks(), [])
+
+    def test_get_failed_chunks_returns_errors(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=3)
+        progress_tracker.update_chunk_start(0, "a.txt", "f1")
+        progress_tracker.update_chunk_error(0, "Timeout")
+        progress_tracker.update_chunk_start(1, "a.txt", "f1")
+        progress_tracker.update_chunk_complete(1, [], 0)
+
+        failed = progress_tracker.get_failed_chunks()
+        self.assertEqual(len(failed), 1)
+        self.assertEqual(failed[0]['chunk_index'], 0)
+        self.assertEqual(failed[0]['file_name'], "a.txt")
+        self.assertEqual(failed[0]['error'], "Timeout")
+
+    def test_get_failed_chunks_ignores_completed(self):
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=1)
+        progress_tracker.update_chunk_start(0, "b.txt", "f2")
+        progress_tracker.update_chunk_complete(0, [], 0)
+        self.assertEqual(progress_tracker.get_failed_chunks(), [])
+
+    def test_get_failed_chunks_missing_error_message(self):
+        """error_message 缺失时返回兜底文案"""
+        from utils.progress_tracker import progress_tracker
+        progress_tracker.reset()
+        progress_tracker.start(total_files=1, total_chunks=1)
+        progress_tracker.update_chunk_start(0, "c.txt", "f3")
+        progress_tracker.update_chunk_error(0, None)
+        failed = progress_tracker.get_failed_chunks()
+        self.assertEqual(failed[0]['error'], "未知错误")
+
+
+class TestTripleExporter(unittest.TestCase):
+    """三元组导出工具"""
+
+    SAMPLE = [
+        {
+            'head': '张三', 'head_type': 'Person',
+            'head_properties': {'age': '30'},
+            'relation': 'worksAt',
+            'tail': 'Acme', 'tail_type': 'Organization',
+            'tail_properties': {},
+        },
+        {
+            'head': '李四', 'head_type': 'Person',
+            'head_properties': {},
+            'relation': 'livesIn',
+            'tail': '北京', 'tail_type': 'Location',
+            'tail_properties': {'country': '中国'},
+        },
+    ]
+
+    def test_export_csv_has_bom_and_header(self):
+        from utils.triple_exporter import export_csv
+        data = export_csv(self.SAMPLE)
+        self.assertTrue(data.startswith(b'\xef\xbb\xbf'))  # UTF-8 BOM
+        text = data.decode('utf-8-sig')
+        first_line = text.splitlines()[0]
+        self.assertEqual(
+            first_line,
+            'head,head_type,head_properties,relation,tail,tail_type,tail_properties'
+        )
+        self.assertIn('张三', text)
+
+    def test_export_csv_properties_as_json(self):
+        from utils.triple_exporter import export_csv
+        import csv as _csv
+        import io as _io
+        text = export_csv(self.SAMPLE).decode('utf-8-sig')
+        rows = list(_csv.DictReader(_io.StringIO(text)))
+        self.assertEqual(rows[0]['head_properties'], '{"age": "30"}')
+        self.assertEqual(rows[1]['head_properties'], '')
+
+    def test_export_json_roundtrip(self):
+        from utils.triple_exporter import export_json
+        parsed = json.loads(export_json(self.SAMPLE).decode('utf-8'))
+        self.assertEqual(parsed, self.SAMPLE)
+
+    def test_export_empty(self):
+        from utils.triple_exporter import export_csv, export_json
+        csv_data = export_csv([])
+        self.assertNotEqual(b'', csv_data)  # 仍有表头
+        self.assertIn(b'head', csv_data)
+        self.assertEqual(export_json([]), b'[]')
+
+    def test_export_filename_format(self):
+        from utils.triple_exporter import export_filename
+        import re
+        self.assertTrue(re.fullmatch(r'kg_triples_\d{8}_\d{4}\.csv', export_filename('csv')))
+        self.assertTrue(re.fullmatch(r'kg_triples_\d{8}_\d{4}\.json', export_filename('json')))
+
+
+class TestFetchGraph(unittest.TestCase):
+    """fetch_graph 图数据读取（mock driver）"""
+
+    def _make_manager_with_mock(self):
+        from utils.neo4j_manager import Neo4jManager
+        mgr = Neo4jManager("bolt://x", "neo4j", "pw")
+
+        fake_records = [
+            {
+                'head_id': '1', 'head_label': 'Person',
+                'head_props': {'name': '张三'},
+                'rel': 'worksAt',
+                'tail_id': '2', 'tail_label': 'Organization',
+                'tail_props': {'name': 'Acme'},
+            },
+        ]
+
+        class FakeResult:
+            def __iter__(self):
+                return iter(fake_records)
+
+        class FakeSession:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+            def run(self, query, **params):
+                self.captured_query = query
+                self.captured_params = params
+                return FakeResult()
+
+        class FakeDriver:
+            def session(self):
+                return FakeSession()
+
+        mgr._driver = FakeDriver()
+        return mgr
+
+    def test_fetch_graph_returns_nodes_and_edges(self):
+        mgr = self._make_manager_with_mock()
+        result = mgr.fetch_graph(limit=200)
+        self.assertEqual(len(result['nodes']), 2)
+        self.assertIn(
+            {'id': '1', 'label': 'Person', 'properties': {'name': '张三'}},
+            result['nodes']
+        )
+        self.assertEqual(
+            result['edges'],
+            [{'source': '1', 'target': '2', 'relation': 'worksAt'}]
+        )
+
+    def test_fetch_graph_dedups_shared_nodes(self):
+        """同一条边的两个端点各记录一次，但共享节点不重复"""
+        mgr = self._make_manager_with_mock()
+        result = mgr.fetch_graph(limit=200)
+        node_ids = [n['id'] for n in result['nodes']]
+        self.assertEqual(len(node_ids), len(set(node_ids)))
+
+    def test_fetch_graph_no_connection_returns_empty(self):
+        from utils.neo4j_manager import Neo4jManager
+        mgr = Neo4jManager("bolt://x", "neo4j", "pw")
+        mgr._driver = None
+        mgr.connect = lambda: False  # 连接失败路径
+        result = mgr.fetch_graph()
+        self.assertEqual(result, {'nodes': [], 'edges': []})
+
+
+class TestReviewFilter(unittest.TestCase):
+    """审核面板筛选逻辑"""
+
+    def _make_state(self):
+        from components.review_panel import init_review_state
+        triples = [
+            {'head': '张三', 'head_type': 'Person', 'relation': 'worksAt',
+             'tail': 'Acme', 'tail_type': 'Organization'},
+            {'head': '李四', 'head_type': 'Person', 'relation': 'livesIn',
+             'tail': '北京', 'tail_type': 'Location'},
+            {'head': '王五', 'head_type': 'Person', 'relation': 'worksAt',
+             'tail': 'Globex', 'tail_type': 'Organization'},
+        ]
+        state = init_review_state(triples)
+        state.review_status[1] = 'confirmed'
+        state.review_status[2] = 'deleted'
+        return state
+
+    def test_filter_all(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', ''), [0, 1, 2])
+
+    def test_filter_pending_only(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('待审核', ''), [0])
+
+    def test_filter_deleted_only(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('已删除', ''), [2])
+
+    def test_filter_edited_only(self):
+        state = self._make_state()
+        state.review_status[0] = 'edited'
+        self.assertEqual(state.get_filtered_indices('已编辑', ''), [0])
+
+    def test_keyword_matches_head_tail_relation(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', '李四'), [1])
+        self.assertEqual(state.get_filtered_indices('全部', '北京'), [1])
+        self.assertEqual(state.get_filtered_indices('全部', 'worksAt'), [0, 2])
+
+    def test_keyword_case_insensitive(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('全部', 'worksat'), [0, 2])
+
+    def test_combined_filter_no_result(self):
+        state = self._make_state()
+        self.assertEqual(state.get_filtered_indices('待审核', '李四'), [])
+
+
+class TestGraphPreview(unittest.TestCase):
+    """图谱预览纯逻辑"""
+
+    def test_build_pyvis_html_basic(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [
+                {'id': '1', 'label': 'Person', 'properties': {'name': '张三'}},
+                {'id': '2', 'label': 'Person', 'properties': {'name': '李四'}},
+            ],
+            'edges': [{'source': '1', 'target': '2', 'relation': 'knows'}],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        self.assertIsInstance(html, str)
+        self.assertIn('<html', html.lower())
+        self.assertIn('vis-network', html)
+
+    def test_build_pyvis_html_node_title_uses_name(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [{'id': '1', 'label': 'Person', 'properties': {'name': '张三'}}],
+            'edges': [],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        # pyvis 将非 ASCII 转义为 \uXXXX 形式
+        self.assertTrue('张三' in html or '\\u5f20\\u4e09' in html)
+
+    def test_build_pyvis_html_dedup_edges(self):
+        from components.graph_preview import build_pyvis_html
+        graph_data = {
+            'nodes': [{'id': '1', 'label': 'A', 'properties': {'name': 'x'}},
+                      {'id': '2', 'label': 'B', 'properties': {'name': 'y'}}],
+            'edges': [{'source': '1', 'target': '2', 'relation': 'knows'},
+                      {'source': '1', 'target': '2', 'relation': 'knows'}],
+        }
+        html = build_pyvis_html(graph_data, height="500px")
+        # 重复边只渲染一条（label 恰好出现 1 次）
+        self.assertEqual(html.count('"label": "knows"'), 1)
+
+
+class TestErrorMessages(unittest.TestCase):
+    """错误文案公共模块"""
+
+    def test_friendly_error_known_keyword(self):
+        from utils.error_messages import friendly_error
+        self.assertIn("API Key", friendly_error("Authentication failed at endpoint"))
+
+    def test_friendly_error_unknown_returns_generic(self):
+        from utils.error_messages import friendly_error
+        self.assertEqual(
+            friendly_error("weird failure xyz"),
+            "操作执行出错，请检查配置和网络连接后重试"
+        )
+
+    def test_friendly_error_case_insensitive(self):
+        from utils.error_messages import friendly_error
+        self.assertIn("网络", friendly_error("connectionerror: refused"))
 
 
 if __name__ == '__main__':

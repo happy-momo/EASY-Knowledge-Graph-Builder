@@ -12,6 +12,7 @@ from utils.file_manager import FileInfo, file_manager
 from utils.folder_loader import scan_folder, load_folder, validate_folder, get_folder_info
 from utils.doc_loader import load_document
 from components.icons import file_type_icon
+from components.review_panel import render_confirm_button
 
 # 每页显示的文件数
 PAGE_SIZE = 5
@@ -202,8 +203,9 @@ def render_file_list():
     with col_title:
         st.markdown(f'<h4 style="color: var(--text-primary); margin: 0.5rem 0;">已导入文件 ({len(files)}个)</h4>', unsafe_allow_html=True)
     with col_clear:
-        if st.button("清空全部", key="clear_all"):
+        if render_confirm_button("清空全部", "确认清空所有文件？", key="clear_all"):
             file_manager.clear_all()
+            st.toast("已清空所有文件")
             st.rerun()
 
     st.markdown('<hr style="border: none; border-top: 1px solid #E2E8F0; margin: 1rem 0;">', unsafe_allow_html=True)

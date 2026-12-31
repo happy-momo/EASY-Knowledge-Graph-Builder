@@ -9,6 +9,7 @@ import yaml
 import json
 import time
 import logging
+import pandas as pd
 from typing import Dict, List, Tuple, Optional
 from pathlib import Path
 
@@ -75,47 +76,8 @@ from components import (
 )
 from components.icons import icon
 
-
-# ==================== 错误文案友好化 ====================
-
-# 常见错误关键词 → 用户友好提示
-_ERROR_MAP = [
-    ("ConnectionError", "无法连接到服务器，请检查网络连接和 API 地址是否正确"),
-    ("Timeout", "连接超时，请检查网络状态或增大超时时间"),
-    ("RateLimit", "请求频率超限，请稍后重试"),
-    ("Authentication", "认证失败，请检查 API Key 是否正确"),
-    ("Unauthorized", "认证失败，请检查 API Key 是否正确"),
-    ("401", "认证失败，请检查 API Key 是否正确"),
-    ("403", "权限不足，请检查 API Key 是否有对应权限"),
-    ("404", "接口地址不存在，请检查 API 端点 URL"),
-    ("Neo4j", "数据库连接失败，请检查 Neo4j 地址、用户名和密码"),
-    ("SSL", "SSL 连接失败，请检查网络环境或联系服务商"),
-    ("DNS", "DNS 解析失败，请检查网络连接"),
-    ("YAML", "配置格式错误，请检查 YAML 语法"),
-    ("JSONDecode", "数据解析失败，请检查 LLM 返回格式"),
-]
-
-
-def _friendly_error(error: str) -> str:
-    """将技术错误信息映射为友好提示"""
-    for keyword, friendly in _ERROR_MAP:
-        if keyword.lower() in str(error).lower():
-            return friendly
-    return "操作执行出错，请检查配置和网络连接后重试"
-
-
-def _show_error(friendly_message: str, technical_detail: str = None):
-    """
-    显示友好错误消息 + 可折叠的技术详情
-
-    Args:
-        friendly_message: 用户友好的错误描述
-        technical_detail: 原始技术错误信息（在折叠区域中显示）
-    """
-    st.error(friendly_message)
-    if technical_detail:
-        with st.expander("查看技术详情"):
-            st.code(str(technical_detail), language="text")
+# 错误文案公共模块（别名保持调用点零改动）
+from utils.error_messages import friendly_error as _friendly_error, show_error as _show_error
 
 
 # ==================== 状态初始化 ====================
@@ -586,6 +548,22 @@ def start_extraction_process(resume: bool = False):
                     parts.append(f"{write_failures} 个分块写入数据库失败")
                 st.warning("部分分块处理失败：" + "，".join(parts) + "，已跳过；其余分块已成功处理。")
 
+                failed_rows = progress_tracker.get_failed_chunks()
+                if failed_rows:
+                    st.markdown("**失败分块明细：**")
+                    st.dataframe(
+                        pd.DataFrame([{
+                            "文件": r['file_name'],
+                            "分块": r['chunk_index'] + 1,
+                            "错误原因": (r['error'][:100] + '…') if len(r['error']) > 100 else r['error'],
+                        } for r in failed_rows]),
+                        use_container_width=True,
+                        hide_index=True,
+                    )
+                if chunk_errors and p.completed_chunks == 0:
+                    st.info("所有分块均抽取失败。建议：检查 API Key 是否有效、模型名称是否正确、"
+                            "或换用更稳定的模型后点击「重新开始」。")
+
             # 根据审核模式决定下一步
             if config.get('review_mode') == 'manual':
                 st.session_state.current_step = 5
@@ -644,6 +622,7 @@ def render_review_step():
         if edited:
             apply_review_action(review_state, 'edit', idx, edited)
             save_review_state(review_state)
+            st.toast(f"已更新 三元组 #{idx + 1}")
         st.rerun()
 
     # 编辑取消
@@ -655,12 +634,16 @@ def render_review_step():
     elif action in ('confirm', 'delete') and idx is not None:
         apply_review_action(review_state, action, idx)
         save_review_state(review_state)
+        verb = "已确认" if action == 'confirm' else "已删除"
+        st.toast(f"{verb} 三元组 #{idx + 1}")
         st.rerun()
 
     # 批量操作（立即刷新统计）
     elif action in ('confirm_all', 'skip_review'):
+        n = review_state.pending_count
         apply_review_action(review_state, action, None)
         save_review_state(review_state)
+        st.toast(f"已确认 {n} 条三元组")
         st.rerun()
 
     # 完成审核 -> 入库
